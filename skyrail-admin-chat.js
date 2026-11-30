@@ -41,7 +41,7 @@ ServerEvents.loaded(() => skyrailPublish())
 
 
 function skyrailReceive(player, name, body) {
-  var uuid = player.getStringUUID()
+  var uuid = player.getUuid()
   if (!/^[A-Za-z0-9_]{1,16}$/.test(name) ||
       !/^[0-9a-f-]{36}$/.test(uuid)) throw new Error('Invalid player identity')
   var raw = JsonIO.readJson(skyrailBlocked)
@@ -64,7 +64,7 @@ PlayerEvents.chat(event => {
     skyrailReceive(event.getEntity(), String(event.getUsername()),
                    message.slice(prefix[0].length).slice(0, 256))
   } catch (_) {
-    console.warn('[Skyrail] Could not record a private request: ' + String(_).split('\n')[0].slice(0, 160))
+    console.warn('[Skyrail] Could not record a private request.')
     try { event.getEntity().sendSystemMessage(Text.of('[Skyrail] The admin inbox is unavailable.')) } catch (_) {}
   }
   event.cancel()
@@ -110,7 +110,7 @@ ServerEvents.tick(event => {
 
       var player = players.getPlayerByName(request.player)
 
-      delivered = player != null && String(player.getStringUUID()) === request.uuid
+      delivered = player != null && String(player.getUuid()) === request.uuid
 
       if (delivered) player.tell(text)
 
