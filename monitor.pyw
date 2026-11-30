@@ -1,5 +1,7 @@
 from pathlib import Path
 import json
+import base64
+import http.client
 import hashlib
 import re
 import socket
@@ -8,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 import tkinter as tk
 from tkinter import filedialog, font, ttk
 
@@ -65,6 +68,46 @@ def query_status(host, port):
     sample = players.get("sample")
     players["sample"] = sample[:1000] if isinstance(sample, list) else []
     return players
+
+
+def public_https(host, path, maximum):
+    connection = http.client.HTTPSConnection(host, timeout=3)
+    try:
+        connection.request("GET", path, headers={"User-Agent": "Skyrail-Monitor"})
+        response = connection.getresponse()
+        if response.status != 200:
+            return b""
+        data = response.read(maximum + 1)
+        return data if len(data) <= maximum else b""
+    finally:
+        connection.close()
+
+
+def minecraft_skin(name, account_id):
+    if not PLAYER_NAME.fullmatch(name):
+        return b""
+    if not account_id:
+        profile = json.loads(public_https("api.minecraftservices.com",
+                             f"/minecraft/profile/lookup/name/{name}", 16_384))
+        account_id = profile.get("id", "")
+    if not isinstance(account_id, str):
+        return b""
+    account_id = account_id.replace("-", "").lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", account_id):
+        return b""
+    profile = json.loads(public_https("sessionserver.mojang.com",
+                         f"/session/minecraft/profile/{account_id}", 32_768))
+    for item in profile.get("properties", []):
+        if item.get("name") != "textures":
+            continue
+        textures = json.loads(base64.b64decode(item["value"], validate=True))
+        url = urlsplit(textures.get("textures", {}).get("SKIN", {}).get("url", ""))
+        if url.scheme not in ("http", "https") or url.netloc != "textures.minecraft.net":
+            return b""
+        if not re.fullmatch(r"/texture/[0-9a-f]{32,64}", url.path) or url.query or url.fragment:
+            return b""
+        return public_https("textures.minecraft.net", url.path, 262_144)
+    return b""
 
 
 class Rcon:
@@ -521,6 +564,11 @@ class Monitor:
         self.status_message = ("ready", {})
         self.detail_message = ("enter", {})
         self.rows = []
+        self.player_ids = {}
+        self.faces = {}
+        self.avatar_inflight = set()
+        self.default_face = self.make_default_face()
+        self.poll_avatars_later = None
 
         self.canvas = tk.Canvas(root, bg=self.transparent, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
@@ -557,6 +605,60 @@ class Monitor:
                 self.bridge_problem = "bridge_error"
             self.root.after(0, self.connect)
         self.refresh_chat()
+
+    def make_default_face(self):
+        image = tk.PhotoImage(master=self.root, width=8, height=8)
+        image.put("#a36e55", to=(0, 0, 8, 8))
+        image.put("#d4a17b", to=(1, 2, 7, 7))
+        image.put("#544438", to=(0, 0, 8, 2))
+        image.put("#254d76", to=(2, 4, 3, 5))
+        image.put("#254d76", to=(5, 4, 6, 5))
+        image.put("#754636", to=(3, 6, 5, 7))
+        return image.zoom(2, 2)
+
+    def load_visible_avatars(self):
+        self.poll_avatars_later = None
+        if not self.expanded:
+            return
+        for name, _, _ in self.rows[self.row_offset:self.row_offset + 2]:
+            key = (name.casefold(), self.player_ids.get(name.casefold()))
+            if key in self.faces or key in self.avatar_inflight or len(self.avatar_inflight) >= 2:
+                continue
+            self.avatar_inflight.add(key)
+
+            def worker(name=name, key=key):
+                try:
+                    raw = minecraft_skin(name, key[1])
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+                    raw = b""
+                try:
+                    self.root.after(0, self.finish_avatar, key, raw)
+                except (RuntimeError, tk.TclError):
+                    pass
+
+            threading.Thread(target=worker, daemon=True).start()
+
+    def finish_avatar(self, key, raw):
+        self.avatar_inflight.discard(key)
+        face = None
+        if len(raw) >= 24 and raw[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+            width, height = struct.unpack_from(">II", raw, 16)
+            if width in (64, 128, 256, 512) and height in (width, width // 2):
+                try:
+                    skin = tk.PhotoImage(master=self.root, data=base64.b64encode(raw).decode(), format="png")
+                    step = width // 64
+                    crop = tk.PhotoImage(master=self.root, width=8, height=8)
+                    crop.tk.call(str(crop), "copy", str(skin), "-from", 8*step, 8*step, 16*step, 16*step,
+                                 "-to", 0, 0, "-subsample", step, step)
+                    crop.tk.call(str(crop), "copy", str(skin), "-from", 40*step, 8*step, 48*step, 16*step,
+                                 "-to", 0, 0, "-subsample", step, step, "-compositingrule", "overlay")
+                    face = crop.zoom(2, 2)
+                except tk.TclError:
+                    pass
+        if len(self.faces) >= 256:
+            self.faces.pop(next(iter(self.faces)))
+        self.faces[key] = face
+        self.redraw()
 
     def send_public(self):
         if self.monitoring_local and self.admin_chat is not None:
@@ -622,8 +724,8 @@ class Monitor:
         label(79, 29 if self.expanded else 32, self.status.get(), 12, bold=True, max_width=ox - 89)
         if self.expanded:
             dot = "#47b28a" if self.status_message[0] == "online" else "#87a8bc"
-            c.create_oval(80, 49, 87, 56, fill=dot, outline="")
-            label(93, 52, self.detail.get(), 8, muted, max_width=w - 112)
+            c.create_oval(80, 55, 87, 62, fill=dot, outline="")
+            label(93, 58, self.detail.get(), 8, muted, max_width=w - 112)
         for index, (glyph, action, color) in enumerate((
             ("−" if self.expanded else "+", self.toggle, muted),
             ("⚙", self.open_settings, muted),
@@ -652,17 +754,22 @@ class Monitor:
             if self.monitoring_local and self.admin_chat is not None:
                 card = rounded(c, 20, y - 10, 269, y + 10, 7, "#f1f9ff")
                 c.addtag_withtag(tag, card)
-                c.create_text(25, y, text=name, anchor="w", fill=ink,
+                c.create_text(47, y, text=name, anchor="w", fill=ink,
                               font=("Malgun Gothic", 9), tags=tag)
                 c.tag_bind(tag, "<ButtonRelease-1>", lambda _, name=name: self.admin_chat.open_direct(name))
                 c.tag_bind(tag, "<Enter>", lambda _, card=card: c.itemconfigure(card, fill="#d8f1ff"))
                 c.tag_bind(tag, "<Leave>", lambda _, card=card: c.itemconfigure(card, fill="#f1f9ff"))
             else:
-                label(25, y, name, 9, max_width=245)
+                label(47, y, name, 9, max_width=218)
             bg, fg = {"active": ("#ddf7eb", "#176649"), "afk": ("#fff1d8", "#86591a")}.get(
                 state, ("#e9f3fa", muted))
             rounded(c, 285, y - 9, 376, y + 9, 9, bg)
             label(330, y, self.tr(state), 8, fg, True, max_width=86, anchor="center")
+            avatar_key = (name.casefold(), self.player_ids.get(name.casefold()))
+            c.create_image(32, y, image=self.faces.get(avatar_key) or self.default_face,
+                           tags=(tag,) if self.monitoring_local and self.admin_chat is not None else ())
+        if self.poll_avatars_later is None:
+            self.poll_avatars_later = self.root.after(0, self.load_visible_avatars)
         if len(self.rows) > 2:
             label(264, 90,
                   f"{self.row_offset + 1}–{min(len(self.rows), self.row_offset + 2)} / {len(self.rows)}",
@@ -791,11 +898,10 @@ class Monitor:
                 except (OSError, EOFError, ValueError, struct.error):
                     error = "rcon_error"
             status = None
-            if result is None:
-                try:
-                    status = query_status(host, port)
-                except (OSError, EOFError, ValueError, IndexError, KeyError):
-                    pass
+            try:
+                status = query_status(host, port)
+            except (OSError, EOFError, ValueError, IndexError, KeyError):
+                pass
             self.root.after(0, self.update, generation, config, result, status, error)
         threading.Thread(target=worker, daemon=True).start()
 
@@ -803,6 +909,13 @@ class Monitor:
         if generation != self.generation:
             return
         rows = []
+        self.player_ids = {
+            item["name"].casefold(): item["id"]
+            for item in (status or {}).get("sample", [])
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+            and isinstance(item.get("id"), str) and PLAYER_UUID.fullmatch(item["id"].lower())
+            and item["id"] != "00000000-0000-0000-0000-000000000000"
+        }
         if result is not None:
             online, maximum, players = result
             now = time.monotonic()
