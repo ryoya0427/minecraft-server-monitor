@@ -6,3 +6,4 @@ dist/
 server.properties
 *.log
 .env
+skyrail-*.json
