@@ -241,7 +241,10 @@ def install_chat_bridge(server):
     except FileExistsError:
         existing = script.read_bytes()
         if existing != data:
-            if hashlib.sha256(existing).hexdigest() != "8ed6a8b36c4c7e24a6ee1976314a16e16eb8d62ea7cc6f0773aa4ab0bcc2fae9":
+            if hashlib.sha256(existing).hexdigest() not in {
+                "8ed6a8b36c4c7e24a6ee1976314a16e16eb8d62ea7cc6f0773aa4ab0bcc2fae9",
+                "2118299fa69421073150f26542077bdd0829d85c84fa22e5daeb7d1722961fd8",
+            }:
                 raise OSError("The existing chat bridge was left unchanged")
             pending = script.with_name(script.name + "." + uuid.uuid4().hex + ".tmp")
             try:
