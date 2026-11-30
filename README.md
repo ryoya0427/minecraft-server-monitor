@@ -1,6 +1,6 @@
 <div align="center">
 
-# ☁️ 마크 서버 모니터
+# ☁️ Minecraft Server Monitor
 
 **Minecraft Server Monitor**  
 A tiny desktop widget for Minecraft Java servers
