@@ -210,6 +210,15 @@ PLAYER_NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 PLAYER_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
+def sequence_number(value):
+    # KubeJS/Rhino may serialize integral JavaScript numbers as JSON doubles.
+    if type(value) is int and 0 < value <= 2**53:
+        return value
+    if type(value) is float and 0 < value <= 2**53 and value.is_integer():
+        return int(value)
+    return 0
+
+
 def read_local_json(path):
     try:
         with path.open("rb") as source:
@@ -267,6 +276,11 @@ class AdminChat:
         self.pending = None
         self.public_dialog = None
         self.last_sound = 0
+        self.cursor_path = directory / "skyrail-monitor-cursor.json"
+        cursor = read_local_json(self.cursor_path)
+        if isinstance(cursor, dict) and isinstance(cursor.get("session"), str):
+            self.session = cursor["session"]
+            self.seen = sequence_number(cursor.get("seq"))
         self.blocked_path = directory / "skyrail-blocked.json"
         blocked = read_local_json(self.blocked_path)
         self.blocked = blocked if isinstance(blocked, dict) else {}
@@ -278,15 +292,18 @@ class AdminChat:
             messages = data.get("messages")
             if not isinstance(messages, list):
                 messages = []
+            previous = self.session, self.seen
             if data["session"] != self.session:
                 self.session = data["session"]
-                self.seen = max((m["seq"] for m in messages if isinstance(m, dict)
-                                 and type(m.get("seq")) is int), default=0) if not self.started else 0
-                self.started = True
+                self.seen = 0
+            self.started = True
             for item in messages:
-                if not isinstance(item, dict) or type(item.get("seq")) is not int or item["seq"] <= self.seen:
+                if not isinstance(item, dict):
                     continue
-                self.seen = item["seq"]
+                seq = sequence_number(item.get("seq"))
+                if seq <= self.seen:
+                    continue
+                self.seen = seq
                 name, player_id, body = (item.get(k) for k in ("player", "uuid", "body"))
                 if not all(isinstance(x, str) for x in (name, player_id, body)):
                     continue
@@ -301,6 +318,11 @@ class AdminChat:
                         winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
                     except (ImportError, RuntimeError):
                         self.ui.root.bell()
+            if previous != (self.session, self.seen):
+                try:
+                    write_local_json(self.cursor_path, {"session": self.session, "seq": self.seen})
+                except OSError:
+                    pass
             ack = data.get("ack")
         else:
             ack = None
