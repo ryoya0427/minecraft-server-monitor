@@ -11,6 +11,15 @@ English · 한국어 · 日本語 · 简体中文
 
 </div>
 
+## Download
+
+| Version | Windows EXE |
+| --- | --- |
+| **V2.1.2** — floating widget and chat controls | [Download V2](../../releases/download/v2.1.2/Minecraft-Server-Monitor-v2.1.2.exe) |
+| **V1.0.0** — classic read-only monitor | [Download V1](../../releases/download/v1.0.0/Minecraft-Server-Monitor-v1.0.0.exe) |
+
+Both builds run without a separate Python installation. The [Releases page](../../releases) includes a SHA-256 checksum for each EXE.
+
 ## V1 vs. V2
 
 | | V1 | V2 |
@@ -32,8 +41,8 @@ The borderless widget stays above other windows. Drag its blue header to move it
 
 ## Quick start
 
-1. Build the Windows EXE using the instructions below.
-2. Put **`Minecraft-Server-Monitor.exe`** next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
+1. Download the Windows EXE above, or build it from source using the instructions below.
+2. Put the downloaded EXE next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
 3. For another server, open **Settings**, enter its address and game port, and select **Connect**. Use **Choose chat log** if you can access that server's log.
 4. To change the display language, choose **Settings → Language**. The change takes effect immediately for the current session.
 
