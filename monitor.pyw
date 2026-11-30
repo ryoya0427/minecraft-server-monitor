@@ -6,8 +6,9 @@ import struct
 import sys
 import threading
 import time
+import uuid
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font, ttk
 
 AFK_SECONDS = 300
 POLL_MS = 5000
@@ -119,7 +120,7 @@ def query_rcon(port, password):
         return online, maximum, players
 
 
-CHAT = re.compile(r"\]:\s*(?:\[Not Secure\]\s*)?<[A-Za-z0-9_]{1,16}>\s*.*$")
+CHAT = re.compile(r"\]:\s*(?:(?:\[Not Secure\]\s*)?<[A-Za-z0-9_]{1,16}>|\[Admin\])\s*.*$")
 
 
 def latest_chat(path):
@@ -186,17 +187,275 @@ TEXT = {
     'offline_hint': ('Check the server address and game port.', '서버 주소와 게임 포트를 확인하세요.', 'サーバーアドレスとゲームポートを確認してください。', '请检查服务器地址和游戏端口。'),
 }
 
+TEXT.update({
+    'public_chat': ('Server chat', '서버 공개 채팅', 'サーバー公開チャット', '服务器公开聊天'),
+    'open_chat': ('Send chat', '채팅 보내기', 'チャット送信', '发送聊天'),
+    'admin_chat': ('Admin chat', '관리자 대화', '管理者チャット', '管理员对话'),
+    'request': ('Private request from {name}', '{name}님의 1:1 대화 요청', '{name} さんからの個別チャット', '来自 {name} 的私聊'),
+    'block': ('Block', '차단', 'ブロック', '屏蔽'),
+    'blocked': ('Blocked players', '차단 목록', 'ブロック一覧', '屏蔽列表'),
+    'unblock': ('Unblock', '차단 해제', 'ブロック解除', '取消屏蔽'),
+    'send': ('Send', '보내기', '送信', '发送'),
+    'sent': ('Delivered', '전달됨', '送信済み', '已送达'),
+    'not_sent': ('Player offline or not found', '플레이어가 오프라인이거나 찾을 수 없어요', 'プレイヤーが見つかりません', '玩家离线或不存在'),
+    'pending': ('Sending…', '보내는 중…', '送信中…', '正在发送…'),
+    'timed_out': ('Delivery could not be confirmed', '전달 여부를 확인할 수 없어요', '配信を確認できません', '无法确认送达'),
+    'busy': ('Wait for the previous message', '이전 답장이 전달될 때까지 기다려 주세요', '前の送信が終わるまでお待ちください', '请等待上一条消息发送'),
+    'bridge_wait': ('Admin chat: reload server scripts', '관리자 대화: 서버 스크립트 다시 불러오기', '管理者チャット: サーバースクリプトを再読込', '管理员对话：请重新加载服务器脚本'),
+    'bridge_error': ('Admin chat: folder unavailable', '관리자 대화: 서버 폴더에 쓸 수 없어요', '管理者チャット: フォルダーを使用できません', '管理员对话：无法写入服务器文件夹'),
+})
+
+PLAYER_NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
+PLAYER_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def read_local_json(path):
+    try:
+        with path.open("rb") as source:
+            return json.loads(source.read(131_073)) if path.stat().st_size <= 131_072 else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_local_json(path, data):
+    pending = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        pending.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def install_chat_bridge(server):
+    scripts = server / "kubejs" / "server_scripts"
+    if not scripts.is_dir() and not any((server / "mods").glob("kubejs-*.jar")):
+        return None
+    scripts.mkdir(parents=True, exist_ok=True)
+    bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skyrail-admin-chat.js"
+    script = scripts / bundled.name
+    data = bundled.read_bytes()
+    try:
+        with script.open("xb") as target:
+            target.write(data)
+    except FileExistsError:
+        if script.read_bytes() != data:
+            raise OSError("The existing chat bridge was left unchanged")
+    return scripts.parent
+
+
+class AdminChat:
+    def __init__(self, ui, directory):
+        self.ui = ui
+        self.directory = directory
+        self.session = None
+        self.seen = 0
+        self.started = False
+        self.dialogs = {}
+        self.history = {}
+        self.pending = None
+        self.public_dialog = None
+        self.last_sound = 0
+        self.blocked_path = directory / "skyrail-blocked.json"
+        blocked = read_local_json(self.blocked_path)
+        self.blocked = blocked if isinstance(blocked, dict) else {}
+        self.poll()
+
+    def poll(self):
+        data = read_local_json(self.directory / "skyrail-inbox.json")
+        if isinstance(data, dict) and isinstance(data.get("session"), str):
+            messages = data.get("messages")
+            if not isinstance(messages, list):
+                messages = []
+            if data["session"] != self.session:
+                self.session = data["session"]
+                self.seen = max((m["seq"] for m in messages if isinstance(m, dict)
+                                 and type(m.get("seq")) is int), default=0) if not self.started else 0
+                self.started = True
+            for item in messages:
+                if not isinstance(item, dict) or type(item.get("seq")) is not int or item["seq"] <= self.seen:
+                    continue
+                self.seen = item["seq"]
+                name, player_id, body = (item.get(k) for k in ("player", "uuid", "body"))
+                if not all(isinstance(x, str) for x in (name, player_id, body)):
+                    continue
+                if not PLAYER_NAME.fullmatch(name) or not PLAYER_UUID.fullmatch(player_id) or player_id in self.blocked:
+                    continue
+                self.add_line(player_id, name, body[:256])
+                self.open(player_id, name)
+                if time.monotonic() - self.last_sound > 2:
+                    self.last_sound = time.monotonic()
+                    try:
+                        import winsound
+                        winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+                    except (ImportError, RuntimeError):
+                        self.ui.root.bell()
+            ack = data.get("ack")
+        else:
+            ack = None
+        if self.pending is not None:
+            request_id, player_id, deadline, body = self.pending
+            if isinstance(ack, dict) and ack.get("id") == request_id:
+                delivered = ack.get("delivered") is True
+                if delivered and player_id is not None:
+                    self.add_line(player_id, "Admin", body)
+                self.set_status(player_id, "sent" if delivered else "not_sent")
+                self.pending = None
+            elif time.monotonic() > deadline:
+                self.set_status(player_id, "timed_out")
+                self.pending = None
+        self.ui.root.after(900, self.poll)
+
+    def add_line(self, player_id, name, body):
+        lines = self.history.setdefault(player_id, [])
+        lines.append((name, body))
+        del lines[:-50]
+        self.refresh_history(player_id)
+
+    def refresh_history(self, player_id):
+        dialog = self.dialogs.get(player_id)
+        if not dialog or not dialog[0].winfo_exists():
+            return
+        output = dialog[1]
+        output.configure(state="normal")
+        output.delete("1.0", "end")
+        output.insert("end", "\n".join(f"{name}: {body}" for name, body in self.history[player_id]))
+        output.see("end")
+        output.configure(state="disabled")
+
+    def set_status(self, player_id, key):
+        dialog = self.public_dialog if player_id is None else self.dialogs.get(player_id)
+        if dialog and dialog[0].winfo_exists():
+            dialog[2].set(self.ui.tr(key))
+
+    def open(self, player_id, name):
+        existing = self.dialogs.get(player_id)
+        if existing and existing[0].winfo_exists():
+            return
+        self.dialogs = {key: value for key, value in self.dialogs.items() if value[0].winfo_exists()}
+        if len(self.dialogs) >= 6:
+            return
+        window = tk.Toplevel(self.ui.root)
+        window.title(self.ui.tr("request", name=name))
+        window.attributes("-topmost", True)
+        window.geometry(f"355x225+{max(8, self.ui.root.winfo_x()-40)}+{self.ui.root.winfo_y()+65}")
+        window.configure(bg="#eaf8ff")
+        frame = ttk.Frame(window, padding=8)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        output = tk.Text(frame, height=5, wrap="word", state="disabled", bg="#f9fdff",
+                         fg="#244760", relief="flat", font=("Malgun Gothic", 9))
+        output.grid(row=0, column=0, columnspan=3, sticky="nsew", pady=(0, 5))
+        status = tk.StringVar()
+        self.dialogs[player_id] = (window, output, status)
+        entry = ttk.Entry(frame)
+        entry.grid(row=1, column=0, sticky="ew")
+        send = lambda: self.send(player_id, name, entry)
+        entry.bind("<Return>", lambda _: send())
+        ttk.Button(frame, text=self.ui.tr("send"), command=send).grid(row=1, column=1, padx=3)
+        ttk.Button(frame, text=self.ui.tr("block"),
+                   command=lambda: self.block(player_id, name, window)).grid(row=1, column=2)
+        ttk.Label(frame, textvariable=status).grid(row=2, column=0, columnspan=3, sticky="w")
+        self.refresh_history(player_id)
+
+    def open_public(self):
+        if self.public_dialog and self.public_dialog[0].winfo_exists():
+            self.public_dialog[0].lift()
+            return
+        window = tk.Toplevel(self.ui.root)
+        window.title(self.ui.tr("public_chat"))
+        window.attributes("-topmost", True)
+        window.geometry(f"+{max(8, self.ui.root.winfo_x()-25)}+{self.ui.root.winfo_y()+65}")
+        frame = ttk.Frame(window, padding=9)
+        frame.pack(fill="both", expand=True)
+        entry = ttk.Entry(frame, width=34)
+        entry.grid(row=0, column=0, sticky="ew")
+        status = tk.StringVar()
+        self.public_dialog = (window, entry, status)
+        send = lambda: self.send(None, None, entry)
+        ttk.Button(frame, text=self.ui.tr("send"), command=send).grid(row=0, column=1, padx=(5, 0))
+        ttk.Label(frame, textvariable=status).grid(row=1, column=0, columnspan=2, sticky="w")
+        entry.bind("<Return>", lambda _: send())
+        entry.focus_set()
+
+    def send(self, player_id, name, entry):
+        if self.pending is not None:
+            self.set_status(player_id, "busy")
+            return
+        body = entry.get().strip()[:256]
+        if not body or player_id in self.blocked:
+            return
+        if self.session is None:
+            self.set_status(player_id, "bridge_wait")
+            return
+        request_id = uuid.uuid4().hex
+        try:
+            write_local_json(self.directory / "skyrail-outbox.json",
+                             {"session": self.session, "id": request_id,
+                              "kind": "public" if player_id is None else "private",
+                              "player": name, "uuid": player_id, "body": body})
+        except OSError:
+            self.set_status(player_id, "bridge_error")
+            return
+        self.pending = (request_id, player_id, time.monotonic() + 15, body)
+        self.set_status(player_id, "pending")
+        entry.delete(0, "end")
+
+    def block(self, player_id, name, window):
+        updated = dict(self.blocked, **{player_id: name})
+        try:
+            write_local_json(self.blocked_path, updated)
+        except OSError:
+            self.set_status(player_id, "bridge_error")
+            return
+        self.blocked = updated
+        window.destroy()
+
+    def manage_blocks(self):
+        window = tk.Toplevel(self.ui.root)
+        window.title(self.ui.tr("blocked"))
+        window.attributes("-topmost", True)
+        listing = tk.Listbox(window, height=6, exportselection=False)
+        listing.pack(fill="both", expand=True, padx=8, pady=8)
+        players = list(self.blocked.items())
+        for _, name in players:
+            listing.insert("end", name)
+        def unblock():
+            selection = listing.curselection()
+            if not selection:
+                return
+            updated = dict(self.blocked)
+            updated.pop(players[selection[0]][0], None)
+            try:
+                write_local_json(self.blocked_path, updated)
+            except OSError:
+                self.ui.root.bell()
+                return
+            self.blocked = updated
+            window.destroy()
+        ttk.Button(window, text=self.ui.tr("unblock"), command=unblock).pack(pady=(0, 8))
+
 
 class Monitor:
     def __init__(self, root):
         self.root = root
         self.language_index = 0
         self.root.title(self.tr("title"))
-        self.root.geometry("402x236")
-        self.root.minsize(356, 222)
-        bg, panel, text, muted, accent = "#edf8ff", "#fbfdff", "#214663", "#456a83", "#207458"
-        self.root.configure(background=bg)
+        self.expanded = True
+        self.row_offset = 0
+        self.drag_offset = None
+        self.transparent = "#ff00fe"
+        self.root.geometry(f"394x243+{max(8, root.winfo_screenwidth() - 426)}+56")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        try:
+            self.root.attributes("-transparentcolor", self.transparent)
+        except tk.TclError:
+            self.transparent = "#eaf8ff"
+        self.root.configure(bg=self.transparent)
         self.chat_path = None
+        self.admin_chat = None
+        self.bridge_problem = None
         self.chat_lines = tk.StringVar()
         self.history = {}
         self.generation = 0
@@ -211,80 +470,17 @@ class Monitor:
         self.detail_message = ("enter", {})
         self.rows = []
 
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure("Monitor.Treeview", background=panel, fieldbackground=panel,
-                        foreground=text, borderwidth=0, rowheight=23, font=("Malgun Gothic", 9))
-        style.configure("Monitor.Treeview.Heading", background=panel, foreground=muted,
-                        borderwidth=0, font=("Malgun Gothic", 9, "bold"))
-        style.map("Monitor.Treeview", background=[("selected", "#d1ebff")], foreground=[("selected", text)])
-        style.configure("Monitor.Vertical.TScrollbar", background="#a9cde5",
-                        troughcolor=panel, bordercolor=panel, arrowcolor=muted)
-
-        frame = tk.Frame(root, bg=bg, padx=12, pady=9)
-        frame.pack(fill="both", expand=True)
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=1)
-        header = tk.Canvas(frame, bg=bg, height=62, highlightthickness=0)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
-        cloud_bg = "#d4efff"
-        status = tk.Label(header, textvariable=self.status, bg=cloud_bg, fg=text,
-                          font=("Malgun Gothic", 12, "bold"), padx=0)
-        detail = tk.Label(header, textvariable=self.detail, bg=cloud_bg, fg=muted,
-                          anchor="w", font=("Malgun Gothic", 8), padx=0)
-        self.settings_button = tk.Button(header, text=self.tr("settings"), command=self.open_settings,
-                             bg="#f7fcff", fg=text, activebackground="#bde4ff",
-                             activeforeground=text, relief="flat", bd=0,
-                             cursor="hand2", font=("Malgun Gothic", 9), padx=11, pady=3)
-        status_item = header.create_window(56, 20, anchor="w", window=status)
-        detail_item = header.create_window(56, 42, anchor="w", window=detail)
-        settings_item = header.create_window(0, 20, anchor="e", window=self.settings_button)
-
-        def draw_header(event):
-            header.delete("decoration")
-            card = rounded(header, 0, 0, event.width, 61, 15, cloud_bg)
-            header.addtag_withtag("decoration", card)
-            header.tag_lower(card)
-            for bounds in ((14, 22, 44, 39), (18, 16, 34, 35), (28, 19, 41, 36)):
-                header.create_oval(*bounds, fill="#ffffff", outline="", tags="decoration")
-            for x in (23, 33):
-                header.create_oval(x, 28, x + 3, 32, fill="#284e6a", outline="", tags="decoration")
-            header.create_arc(26, 31, 32, 36, start=190, extent=160, style="arc",
-                              outline="#284e6a", tags="decoration")
-            for x in (19, 37):
-                header.create_oval(x, 32, x + 4, 34, fill="#faa9ba", outline="", tags="decoration")
-            header.coords(settings_item, event.width - 9, 20)
-            header.itemconfigure(detail_item, width=max(180, event.width - 68))
-            header.tag_raise(status_item)
-            header.tag_raise(detail_item)
-            header.tag_raise(settings_item)
-
-        header.bind("<Configure>", draw_header)
-
-        body = tk.Frame(frame, bg=panel)
-        body.grid(row=2, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=1)
-        body.rowconfigure(0, weight=1)
-        self.table = ttk.Treeview(body, columns=("name", "state"), show="headings", height=3,
-                                  style="Monitor.Treeview")
-        self.table.heading("name", text=self.tr("player"), anchor="w")
-        self.table.heading("state", text=self.tr("state"), anchor="w")
-        self.table.column("name", minwidth=120, width=220)
-        self.table.column("state", minwidth=105, width=128, stretch=False)
-        self.table.tag_configure("afk", foreground="#95621e")
-        self.table.tag_configure("active", foreground=accent)
-        scroll = ttk.Scrollbar(body, orient="vertical", command=self.table.yview,
-                               style="Monitor.Vertical.TScrollbar")
-        self.table.configure(yscrollcommand=scroll.set)
-        self.table.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-
-        self.chat_heading = tk.Label(frame, text=self.tr("chat"), bg=bg, fg=muted, anchor="w",
-                 font=("Malgun Gothic", 8, "bold"))
-        self.chat_heading.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        tk.Label(frame, textvariable=self.chat_lines, bg=panel, fg=text, anchor="nw",
-                 justify="left", height=2, width=1, padx=6, pady=2,
-                 font=("Malgun Gothic", 8)).grid(row=4, column=0, sticky="ew")
+        self.canvas = tk.Canvas(root, bg=self.transparent, highlightthickness=0, borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<ButtonPress-1>", self.start_drag)
+        self.canvas.bind("<B1-Motion>", self.drag)
+        self.canvas.bind("<ButtonRelease-1>", self.stop_drag)
+        self.canvas.bind("<MouseWheel>", self.scroll_players)
+        self.root.bind("<Escape>", lambda _: self.toggle())
+        self.root.bind("<Configure>", lambda _: self.redraw())
+        for variable in (self.status, self.detail, self.chat_lines):
+            variable.trace_add("write", lambda *_: self.redraw())
+        self.redraw()
 
         directory = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
         try:
@@ -296,8 +492,118 @@ class Monitor:
             self.port.set(settings.get("server-port") or "25565")
             self.rcon_port.set(settings.get("rcon.port") or "25575")
             self.chat_path = directory / "logs" / "latest.log"
+            try:
+                bridge = install_chat_bridge(directory)
+                if bridge is not None:
+                    self.admin_chat = AdminChat(self, bridge)
+            except OSError:
+                self.bridge_problem = "bridge_error"
             self.root.after(0, self.connect)
         self.refresh_chat()
+
+    def start_drag(self, event):
+        if event.y > 70 or event.x >= (277 if self.expanded else 225):
+            return
+        self.drag_offset = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
+
+    def drag(self, event):
+        if self.drag_offset is None:
+            return
+        x = min(self.root.winfo_screenwidth() - 45, max(0, event.x_root - self.drag_offset[0]))
+        y = min(self.root.winfo_screenheight() - 45, max(0, event.y_root - self.drag_offset[1]))
+        self.root.geometry(f"+{x}+{y}")
+
+    def stop_drag(self, _event):
+        self.drag_offset = None
+
+    def toggle(self):
+        self.expanded = not self.expanded
+        self.root.geometry("394x243" if self.expanded else "343x65")
+        self.redraw()
+
+    def scroll_players(self, event):
+        if self.expanded and 76 <= event.y <= 156:
+            self.row_offset = max(0, min(max(0, len(self.rows) - 2),
+                                        self.row_offset + (-1 if event.delta > 0 else 1)))
+            self.redraw()
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        w, h = (394, 243) if self.expanded else (343, 65)
+        ink, muted = "#244760", "#456a83"
+        rounded(c, 0, 0, w, h, 22, "#fbfeff")
+        rounded(c, 2, 2, w - 2, h - 2, 20, "#eaf8ff")
+        rounded(c, 8, 8, w - 8, 70 if self.expanded else 57, 15, "#d8f1ff")
+
+        def label(x, y, value, size=9, color=ink, bold=False, max_width=None, anchor="w"):
+            face = font.Font(root=self.root, family="Malgun Gothic", size=size,
+                             weight="bold" if bold else "normal")
+            if max_width is not None and face.measure(value) > max_width:
+                value = value[:140]
+                while value and face.measure(value + "…") > max_width:
+                    value = value[:-1]
+                value += "…"
+            c.create_text(x, y, text=value, anchor=anchor, fill=color,
+                          font=("Malgun Gothic", size, "bold" if bold else "normal"))
+
+        rounded(c, 17, 15, 69, 62 if self.expanded else 51, 15, "#cceeff")
+        shift = 0 if self.expanded else -4
+        for x1, y1, x2, y2 in ((25, 36, 61, 52), (31, 27, 50, 48), (43, 32, 58, 48)):
+            c.create_oval(x1, y1 + shift, x2, y2 + shift, fill="white", outline="")
+        for x in (36, 47):
+            c.create_oval(x, 39 + shift, x + 3, 43 + shift, fill=ink, outline="")
+        for x in (30, 50):
+            c.create_oval(x, 44 + shift, x + 6, 47 + shift, fill="#ffb1c3", outline="")
+        c.create_arc(40, 39 + shift, 47, 46 + shift, start=180, extent=180, style="arc", outline=ink)
+
+        ox = 280 if self.expanded else 230
+        label(79, 29 if self.expanded else 32, self.status.get(), 12, bold=True, max_width=ox - 89)
+        if self.expanded:
+            dot = "#47b28a" if self.status_message[0] == "online" else "#87a8bc"
+            c.create_oval(80, 49, 87, 56, fill=dot, outline="")
+            label(93, 52, self.detail.get(), 8, muted, max_width=w - 112)
+        for index, (glyph, action, color) in enumerate((
+            ("−" if self.expanded else "+", self.toggle, muted),
+            ("⚙", self.open_settings, muted),
+            ("×", self.root.destroy, "#a84c61"),
+        )):
+            x, y = ox + index * 34, 22 if self.expanded else 19
+            tag = f"control{index}"
+            box = rounded(c, x, y, x + 27, y + 27, 9, "#f7fcff")
+            c.addtag_withtag(tag, box)
+            c.create_text(x + 13.5, y + 13, text=glyph, fill=color,
+                          font=("Segoe UI Symbol", 12), tags=tag)
+            c.tag_bind(tag, "<ButtonRelease-1>", lambda _, action=action: action())
+            c.tag_bind(tag, "<Enter>", lambda _, box=box: c.itemconfigure(box, fill="#e3f4ff"))
+            c.tag_bind(tag, "<Leave>", lambda _, box=box: c.itemconfigure(box, fill="#f7fcff"))
+        if not self.expanded:
+            return
+
+        rounded(c, 13, 77, w - 13, 156, 13, "#ffffff")
+        label(25, 90, self.tr("player"), 8, muted, True)
+        label(333, 90, self.tr("state"), 8, muted, True, anchor="center")
+        for i, (name, state, _) in enumerate(self.rows[self.row_offset:self.row_offset + 2]):
+            y = 113 + i * 23
+            label(25, y, name, 9, max_width=245)
+            bg, fg = {"active": ("#ddf7eb", "#176649"), "afk": ("#fff1d8", "#86591a")}.get(
+                state, ("#e9f3fa", muted))
+            rounded(c, 285, y - 9, 376, y + 9, 9, bg)
+            label(330, y, self.tr(state), 8, fg, True, max_width=86, anchor="center")
+        if len(self.rows) > 2:
+            label(264, 90,
+                  f"{self.row_offset + 1}–{min(len(self.rows), self.row_offset + 2)} / {len(self.rows)}",
+                  7, muted, anchor="e", max_width=65)
+        label(17, 172, self.tr("chat"), 8, muted, True)
+        rounded(c, 13, 182, w - 13, 230, 12, "#f9fdff")
+        if self.admin_chat is not None:
+            button = rounded(c, w - 111, 160, w - 14, 180, 8, "#d8f1ff")
+            c.addtag_withtag("send_chat", button)
+            c.create_text(w - 63, 169, text=self.tr("open_chat"), fill=ink,
+                          font=("Malgun Gothic", 8, "bold"), tags="send_chat")
+            c.tag_bind("send_chat", "<ButtonRelease-1>", lambda _: self.admin_chat.open_public())
+        for i, chat in enumerate(self.chat_lines.get().splitlines()[:2]):
+            label(24, 196 + 19 * i, chat, 8, max_width=w - 48)
 
     def open_settings(self):
         if self.settings_window is not None and self.settings_window.winfo_exists():
@@ -308,6 +614,8 @@ class Monitor:
         window.title(self.tr("settings"))
         window.resizable(False, False)
         window.transient(self.root)
+        window.attributes("-topmost", True)
+        window.geometry(f"+{max(0, self.root.winfo_x() - 20)}+{self.root.winfo_y() + 52}")
         frame = ttk.Frame(window, padding=12)
         frame.pack()
         for row, label, value, show in (
@@ -324,11 +632,21 @@ class Monitor:
         languages.grid(row=4, column=1, padx=(8, 0), sticky="ew")
         languages.bind("<<ComboboxSelected>>", lambda _: self.change_language(languages.current()))
         ttk.Button(frame, text=self.tr("log"), command=self.select_chat_log).grid(row=5, column=0, pady=(8, 0))
+        if self.admin_chat is not None:
+            ttk.Button(frame, text=self.tr("blocked"), command=self.admin_chat.manage_blocks).grid(
+                row=6, column=0, sticky="w", pady=(6, 0))
+        bridge_note = self.bridge_problem
+        if self.admin_chat is not None and not self.admin_chat.started:
+            bridge_note = "bridge_wait"
+        if bridge_note:
+            ttk.Label(frame, text=self.tr(bridge_note), wraplength=270).grid(
+                row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Button(frame, text=self.tr("connect"), command=lambda: (self.connect(), window.destroy())).grid(
             row=5, column=1, sticky="e", pady=(8, 0))
 
     def select_chat_log(self):
         chosen = filedialog.askopenfilename(
+            parent=self.settings_window,
             title=self.tr("log"),
             filetypes=[("Minecraft log", "*.log"), ("All files", "*.*")],
         )
@@ -437,10 +755,6 @@ class Monitor:
     def change_language(self, index):
         self.language_index = index
         self.root.title(self.tr("title"))
-        self.settings_button.configure(text=self.tr("settings"))
-        self.chat_heading.configure(text=self.tr("chat"))
-        self.table.heading("name", text=self.tr("player"))
-        self.table.heading("state", text=self.tr("state"))
         for target in ("status", "detail"):
             key, values = getattr(self, target + "_message")
             self.message(target, key, **values)
@@ -451,10 +765,8 @@ class Monitor:
 
     def render(self, rows):
         self.rows = rows
-        if self.table.get_children():
-            self.table.delete(*self.table.get_children())
-        for name, state, tag in rows:
-            self.table.insert("", "end", values=(name, self.tr(state)), tags=(tag,))
+        self.row_offset = min(self.row_offset, max(0, len(rows) - 2))
+        self.redraw()
 
 
 if __name__ == "__main__":
