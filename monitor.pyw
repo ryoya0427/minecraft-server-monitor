@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import hashlib
 import re
 import socket
 import struct
@@ -238,8 +239,16 @@ def install_chat_bridge(server):
         with script.open("xb") as target:
             target.write(data)
     except FileExistsError:
-        if script.read_bytes() != data:
-            raise OSError("The existing chat bridge was left unchanged")
+        existing = script.read_bytes()
+        if existing != data:
+            if hashlib.sha256(existing).hexdigest() != "8ed6a8b36c4c7e24a6ee1976314a16e16eb8d62ea7cc6f0773aa4ab0bcc2fae9":
+                raise OSError("The existing chat bridge was left unchanged")
+            pending = script.with_name(script.name + "." + uuid.uuid4().hex + ".tmp")
+            try:
+                pending.write_bytes(data)
+                pending.replace(script)
+            finally:
+                pending.unlink(missing_ok=True)
     return scripts.parent
 
 
