@@ -10,6 +10,19 @@ English · 한국어 · 日本語 · 简体中文
 
 </div>
 
+## V1 vs. V2
+
+| | V1 | V2 (2.0.3) |
+| --- | --- | --- |
+| Desktop UI | Compact Windows window with a title bar | Rounded, always-on-top widget. Drag to move and collapse to the online count. |
+| Status and languages | Online count, optional local RCON for player names and AFK, four UI languages | Same features in the floating widget |
+| Server log | Read-only preview of the last two public chat lines | Same preview, plus a separate **Send chat** control on supported servers |
+| Chat interaction | Read chat | Send public chat or reply to a private `@administrator` / `@관리자` request, with sound and per-player blocking |
+| Server setup | Game port and log can be detected beside `server.properties` | Also installs the bundled KubeJS bridge when the EXE is in a compatible server folder |
+| Private chat reliability | — | 2.0.3 reads messages saved with sequence numbers such as `1.0` and remembers the last processed request across app restarts. |
+
+**V1과 V2의 차이** · V1은 접속자, AFK, 채팅 두 줄을 확인하는 작은 창이에요. V2는 접을 수 있는 최상단 위젯이며, KubeJS가 있는 서버에서는 공개 채팅 보내기와 관리자 1:1 대화가 추가돼요.
+
 ## V2 desktop widget
 
 The borderless widget stays above other windows. Drag its blue header to move it. Use **−** to collapse to the player count, **+** to expand, **⚙** for settings, and **×** to close. Scroll over the player list to see more players.
@@ -31,6 +44,15 @@ The borderless widget stays above other windows. Drag its blue header to move it
 | Player names | The public server response may provide a partial list. Local RCON gives the full list on servers that support the standard Java commands. |
 | Away status | Local RCON. No movement or camera changes for 5 minutes counts as away. |
 | Recent chat | Read access to the server's `logs/latest.log`. The widget shows the latest two standard chat lines. |
+
+## How Skyrail uses the server log
+
+- **Which file?** It opens the server's `logs/latest.log` when the EXE is beside `server.properties`. Otherwise use **Settings → Choose chat log** and select the current log file yourself. For remote servers, the game address alone does not provide log access.
+- **What appears?** Every 1.5 seconds, the widget rereads up to the last 256 KiB of the current log and shows the last two recognizable UTF-8 chat lines. It recognizes standard `<Player> message` lines, optionally prefixed with `[Not Secure]`, and `[Admin]` lines. Startup messages, warnings, stack traces, and join/leave records are ignored. Custom chat formats may not appear.
+- **What uses a different path?** The online count comes from the server status protocol. Player names and AFK can use local RCON. V2 sends chat and receives private requests via the KubeJS bridge's local JSON files, so private requests do not appear in the public chat preview.
+- **Privacy.** The widget opens the selected log read-only and does not upload it. V2 stores recent private requests and the block list locally in the server folder. Keep that folder accessible only to trusted administrators.
+
+**한국어** · 서버의 `logs/latest.log` 끝부분을 읽어 공개 채팅 두 줄만 보여줘요. 서버 주소만 넣으면 로그에 접근할 수 없으니, 자동 감지가 안 될 때는 **설정 → 채팅 로그 선택**에서 파일을 직접 지정하세요. 1:1 대화는 공개 로그에서 찾지 않고 KubeJS 연동 파일로 받아요.
 
 ### Set up AFK detection
 
@@ -59,6 +81,14 @@ The app never saves the password or imports it from the server configuration. Mi
 4. To send a public message as `[Admin]`, select **Send chat** next to recent chat. To reply privately, use that player's conversation window. To send another private message from the game, use the same prefix again. **Block** stops requests from that account. Use **Settings → Blocked players** to undo a block.
 
 The bridge uses local files and needs no RCON for public or private chat. Do not share the server directory with untrusted users. Recent private messages and the block list are readable by people who can access the server folder. The bridge does not support vanilla or Paper without a compatible server-side adapter.
+
+## Security boundary
+
+Anyone with a game server address can query its public status. The address and a Minecraft login do not grant access to the desktop chat controls. The game-side `@administrator` and `@관리자` prefixes only submit an incoming request under the player's Minecraft identity.
+
+**Admin chat is authorized by server-folder access.** The local widget submits replies through `kubejs/skyrail-outbox.json`. Any user or process with write access to that file can submit messages as `[Admin]`. The bridge has no separate login for shared-folder users. Keep write access to the server folder, especially its `kubejs` directory, restricted to trusted server administrators and the account running Minecraft. For read-only chat previews, share only the log with read-only permissions.
+
+**한국어** · 서버 주소와 게임 접속 권한만으로는 `[Admin]` 메시지를 보낼 수 없어요. 서버 폴더의 `kubejs` 파일에 쓸 수 있으면 관리자 메시지를 보낼 수 있으므로, 그 폴더의 쓰기 권한은 서버 관리자에게만 주세요.
 
 ## Run from source or build on Windows
 
