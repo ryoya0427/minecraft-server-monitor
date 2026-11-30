@@ -1,6 +1,6 @@
 <div align="center">
 
-# ☁️ Skyrail Monitor
+# ☁️ Minecraft Server Monitor
 
 **A tiny desktop widget for Minecraft Java servers**
 
