@@ -205,6 +205,15 @@ TEXT.update({
     'bridge_wait': ('Admin chat: reload server scripts', '관리자 대화: 서버 스크립트 다시 불러오기', '管理者チャット: サーバースクリプトを再読込', '管理员对话：请重新加载服务器脚本'),
     'bridge_error': ('Admin chat: folder unavailable', '관리자 대화: 서버 폴더에 쓸 수 없어요', '管理者チャット: フォルダーを使用できません', '管理员对话：无法写入服务器文件夹'),
 })
+TEXT.update({
+    'whisper': ('Whisper to {name}', '{name}에게 귓속말', '{name} にささやく', '私聊 {name}'),
+    'help': ('Help', '도움말', 'ヘルプ', '帮助'),
+    'help_widget': ('− / + Collapse or expand · × close. Drag the blue header to move.', '− / +로 접거나 펼치고, ×로 닫아요. 파란 상단을 드래그하면 이동해요.', '− / + で折り畳み・展開、× で閉じます。青いヘッダーで移動できます。', '− / + 折叠或展开，× 关闭。拖动蓝色标题区移动。'),
+    'help_send': ('Type below Recent chat. Send or Enter broadcasts as [Admin].', '최근 채팅 아래에 입력하고 보내기 또는 Enter를 누르면 [Admin] 공개 채팅을 보내요.', '最近のチャットの下で入力し、送信か Enter で [Admin] として全体に送ります。', '在最近聊天下输入，点击发送或按 Enter，以 [Admin] 名义公开发送。'),
+    'help_whisper': ('Click a player name to whisper. Only that player receives it.', '접속자 이름을 클릭하면 그 사람에게만 귓속말을 보낼 수 있어요.', 'プレイヤー名をクリックすると、その相手だけにメッセージを送れます。', '点击玩家名称即可私聊，只有该玩家会收到。'),
+    'help_block': ('Block stops an account’s requests. Unblock in Settings → Blocked players.', '차단하면 그 계정의 호출을 막아요. 설정 → 차단 목록에서 해제할 수 있어요.', 'ブロックで相手の呼び出しを止め、「設定 → ブロック一覧」で解除できます。', '屏蔽后不再接收该账号的呼叫，可在设置 → 屏蔽列表中解除。'),
+    'help_setup': ('Settings connects to the server and selects a chat log. Local RCON adds full names and AFK. Sending requires the local KubeJS bridge.', '설정에서 서버에 연결하고 로그를 선택해요. 로컬 RCON을 연결하면 전체 접속자와 AFK를 볼 수 있어요. 채팅 전송은 KubeJS 연동이 필요해요.', '設定でサーバー接続とログを選択します。ローカル RCON で全員の名前と離席を表示できます。送信には KubeJS 連携が必要です。', '在设置中连接服务器并选择日志。本地 RCON 可显示全部玩家和挂机状态。发送聊天需要本地 KubeJS 桥接。'),
+})
 
 PLAYER_NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 PLAYER_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -251,6 +260,7 @@ def install_chat_bridge(server):
         existing = script.read_bytes()
         if existing != data:
             if hashlib.sha256(existing).hexdigest() not in {
+                "e0e4629b28fad73f36df04331af96a460778d38032fc1f4b3b2afc38c3192ad0",
                 "8ed6a8b36c4c7e24a6ee1976314a16e16eb8d62ea7cc6f0773aa4ab0bcc2fae9",
                 "2118299fa69421073150f26542077bdd0829d85c84fa22e5daeb7d1722961fd8",
             }:
@@ -274,7 +284,8 @@ class AdminChat:
         self.dialogs = {}
         self.history = {}
         self.pending = None
-        self.public_dialog = None
+        self.identities = {}
+        self.block_buttons = {}
         self.last_sound = 0
         self.cursor_path = directory / "skyrail-monitor-cursor.json"
         cursor = read_local_json(self.cursor_path)
@@ -309,8 +320,11 @@ class AdminChat:
                     continue
                 if not PLAYER_NAME.fullmatch(name) or not PLAYER_UUID.fullmatch(player_id) or player_id in self.blocked:
                     continue
-                self.add_line(player_id, name, body[:256])
-                self.open(player_id, name)
+                key = name.casefold()
+                self.identities[key] = player_id
+                self.add_line(key, name, body[:256])
+                self.open(key, name)
+                self.update_block_button(key)
                 if time.monotonic() - self.last_sound > 2:
                     self.last_sound = time.monotonic()
                     try:
@@ -331,6 +345,10 @@ class AdminChat:
             if isinstance(ack, dict) and ack.get("id") == request_id:
                 delivered = ack.get("delivered") is True
                 if delivered and player_id is not None:
+                    identity = ack.get("uuid")
+                    if isinstance(identity, str) and PLAYER_UUID.fullmatch(identity):
+                        self.identities[player_id] = identity
+                        self.update_block_button(player_id)
                     self.add_line(player_id, "Admin", body)
                 self.set_status(player_id, "sent" if delivered else "not_sent")
                 self.pending = None
@@ -352,24 +370,38 @@ class AdminChat:
         output = dialog[1]
         output.configure(state="normal")
         output.delete("1.0", "end")
-        output.insert("end", "\n".join(f"{name}: {body}" for name, body in self.history[player_id]))
+        output.insert("end", "\n".join(f"{name}: {body}" for name, body in self.history.get(player_id, ())))
         output.see("end")
         output.configure(state="disabled")
 
     def set_status(self, player_id, key):
-        dialog = self.public_dialog if player_id is None else self.dialogs.get(player_id)
+        if player_id is None:
+            self.ui.public_status.set(self.ui.tr(key))
+            return
+        dialog = self.dialogs.get(player_id)
         if dialog and dialog[0].winfo_exists():
             dialog[2].set(self.ui.tr(key))
 
-    def open(self, player_id, name):
+    def open_direct(self, name):
+        if PLAYER_NAME.fullmatch(name):
+            self.open(name.casefold(), name, direct=True)
+
+    def update_block_button(self, key):
+        button = self.block_buttons.get(key)
+        if button is not None and button.winfo_exists():
+            button.configure(state="normal" if key in self.identities else "disabled")
+
+    def open(self, player_id, name, direct=False):
         existing = self.dialogs.get(player_id)
         if existing and existing[0].winfo_exists():
+            if direct:
+                existing[0].lift()
             return
         self.dialogs = {key: value for key, value in self.dialogs.items() if value[0].winfo_exists()}
         if len(self.dialogs) >= 6:
             return
         window = tk.Toplevel(self.ui.root)
-        window.title(self.ui.tr("request", name=name))
+        window.title(self.ui.tr("whisper" if direct else "request", name=name))
         window.attributes("-topmost", True)
         window.geometry(f"355x225+{max(8, self.ui.root.winfo_x()-40)}+{self.ui.root.winfo_y()+65}")
         window.configure(bg="#eaf8ff")
@@ -387,37 +419,21 @@ class AdminChat:
         send = lambda: self.send(player_id, name, entry)
         entry.bind("<Return>", lambda _: send())
         ttk.Button(frame, text=self.ui.tr("send"), command=send).grid(row=1, column=1, padx=3)
-        ttk.Button(frame, text=self.ui.tr("block"),
-                   command=lambda: self.block(player_id, name, window)).grid(row=1, column=2)
+        button = ttk.Button(frame, text=self.ui.tr("block"),
+                            command=lambda: self.block(self.identities[player_id], name, window))
+        button.grid(row=1, column=2)
+        self.block_buttons[player_id] = button
+        self.update_block_button(player_id)
         ttk.Label(frame, textvariable=status).grid(row=2, column=0, columnspan=3, sticky="w")
         self.refresh_history(player_id)
-
-    def open_public(self):
-        if self.public_dialog and self.public_dialog[0].winfo_exists():
-            self.public_dialog[0].lift()
-            return
-        window = tk.Toplevel(self.ui.root)
-        window.title(self.ui.tr("public_chat"))
-        window.attributes("-topmost", True)
-        window.geometry(f"+{max(8, self.ui.root.winfo_x()-25)}+{self.ui.root.winfo_y()+65}")
-        frame = ttk.Frame(window, padding=9)
-        frame.pack(fill="both", expand=True)
-        entry = ttk.Entry(frame, width=34)
-        entry.grid(row=0, column=0, sticky="ew")
-        status = tk.StringVar()
-        self.public_dialog = (window, entry, status)
-        send = lambda: self.send(None, None, entry)
-        ttk.Button(frame, text=self.ui.tr("send"), command=send).grid(row=0, column=1, padx=(5, 0))
-        ttk.Label(frame, textvariable=status).grid(row=1, column=0, columnspan=2, sticky="w")
-        entry.bind("<Return>", lambda _: send())
-        entry.focus_set()
 
     def send(self, player_id, name, entry):
         if self.pending is not None:
             self.set_status(player_id, "busy")
             return
         body = entry.get().strip()[:256]
-        if not body or player_id in self.blocked:
+        identity = self.identities.get(player_id)
+        if not body or identity in self.blocked:
             return
         if self.session is None:
             self.set_status(player_id, "bridge_wait")
@@ -426,8 +442,8 @@ class AdminChat:
         try:
             write_local_json(self.directory / "skyrail-outbox.json",
                              {"session": self.session, "id": request_id,
-                              "kind": "public" if player_id is None else "private",
-                              "player": name, "uuid": player_id, "body": body})
+                              "kind": "public" if player_id is None else ("private" if identity else "direct"),
+                              "player": name, "uuid": identity, "body": body})
         except OSError:
             self.set_status(player_id, "bridge_error")
             return
@@ -479,7 +495,7 @@ class Monitor:
         self.row_offset = 0
         self.drag_offset = None
         self.transparent = "#ff00fe"
-        self.root.geometry(f"394x243+{max(8, root.winfo_screenwidth() - 426)}+56")
+        self.root.geometry(f"394x286+{max(8, root.winfo_screenwidth() - 426)}+56")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         try:
@@ -489,6 +505,8 @@ class Monitor:
         self.root.configure(bg=self.transparent)
         self.chat_path = None
         self.admin_chat = None
+        self.local_endpoint = None
+        self.monitoring_local = False
         self.bridge_problem = None
         self.chat_lines = tk.StringVar()
         self.history = {}
@@ -506,13 +524,17 @@ class Monitor:
 
         self.canvas = tk.Canvas(root, bg=self.transparent, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
+        self.public_status = tk.StringVar()
+        self.public_entry = ttk.Entry(self.canvas, font=("Malgun Gothic", 9))
+        self.public_send = ttk.Button(self.canvas, text=self.tr("send"), command=self.send_public)
+        self.public_entry.bind("<Return>", lambda _: self.send_public())
         self.canvas.bind("<ButtonPress-1>", self.start_drag)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.stop_drag)
         self.canvas.bind("<MouseWheel>", self.scroll_players)
         self.root.bind("<Escape>", lambda _: self.toggle())
         self.root.bind("<Configure>", lambda _: self.redraw())
-        for variable in (self.status, self.detail, self.chat_lines):
+        for variable in (self.status, self.detail, self.chat_lines, self.public_status):
             variable.trace_add("write", lambda *_: self.redraw())
         self.redraw()
 
@@ -525,6 +547,7 @@ class Monitor:
             self.host.set(settings.get("server-ip") or "localhost")
             self.port.set(settings.get("server-port") or "25565")
             self.rcon_port.set(settings.get("rcon.port") or "25575")
+            self.local_endpoint = (self.host.get().casefold(), self.port.get())
             self.chat_path = directory / "logs" / "latest.log"
             try:
                 bridge = install_chat_bridge(directory)
@@ -534,6 +557,10 @@ class Monitor:
                 self.bridge_problem = "bridge_error"
             self.root.after(0, self.connect)
         self.refresh_chat()
+
+    def send_public(self):
+        if self.monitoring_local and self.admin_chat is not None:
+            self.admin_chat.send(None, None, self.public_entry)
 
     def start_drag(self, event):
         if event.y > 70 or event.x >= (277 if self.expanded else 225):
@@ -552,7 +579,7 @@ class Monitor:
 
     def toggle(self):
         self.expanded = not self.expanded
-        self.root.geometry("394x243" if self.expanded else "343x65")
+        self.root.geometry("394x286" if self.expanded else "343x65")
         self.redraw()
 
     def scroll_players(self, event):
@@ -564,7 +591,7 @@ class Monitor:
     def redraw(self):
         c = self.canvas
         c.delete("all")
-        w, h = (394, 243) if self.expanded else (343, 65)
+        w, h = (394, 286) if self.expanded else (343, 65)
         ink, muted = "#244760", "#456a83"
         rounded(c, 0, 0, w, h, 22, "#fbfeff")
         rounded(c, 2, 2, w - 2, h - 2, 20, "#eaf8ff")
@@ -612,6 +639,8 @@ class Monitor:
             c.tag_bind(tag, "<Enter>", lambda _, box=box: c.itemconfigure(box, fill="#e3f4ff"))
             c.tag_bind(tag, "<Leave>", lambda _, box=box: c.itemconfigure(box, fill="#f7fcff"))
         if not self.expanded:
+            self.public_entry.place_forget()
+            self.public_send.place_forget()
             return
 
         rounded(c, 13, 77, w - 13, 156, 13, "#ffffff")
@@ -619,7 +648,17 @@ class Monitor:
         label(333, 90, self.tr("state"), 8, muted, True, anchor="center")
         for i, (name, state, _) in enumerate(self.rows[self.row_offset:self.row_offset + 2]):
             y = 113 + i * 23
-            label(25, y, name, 9, max_width=245)
+            tag = f"player{i}"
+            if self.monitoring_local and self.admin_chat is not None:
+                card = rounded(c, 20, y - 10, 269, y + 10, 7, "#f1f9ff")
+                c.addtag_withtag(tag, card)
+                c.create_text(25, y, text=name, anchor="w", fill=ink,
+                              font=("Malgun Gothic", 9), tags=tag)
+                c.tag_bind(tag, "<ButtonRelease-1>", lambda _, name=name: self.admin_chat.open_direct(name))
+                c.tag_bind(tag, "<Enter>", lambda _, card=card: c.itemconfigure(card, fill="#d8f1ff"))
+                c.tag_bind(tag, "<Leave>", lambda _, card=card: c.itemconfigure(card, fill="#f1f9ff"))
+            else:
+                label(25, y, name, 9, max_width=245)
             bg, fg = {"active": ("#ddf7eb", "#176649"), "afk": ("#fff1d8", "#86591a")}.get(
                 state, ("#e9f3fa", muted))
             rounded(c, 285, y - 9, 376, y + 9, 9, bg)
@@ -630,12 +669,13 @@ class Monitor:
                   7, muted, anchor="e", max_width=65)
         label(17, 172, self.tr("chat"), 8, muted, True)
         rounded(c, 13, 182, w - 13, 230, 12, "#f9fdff")
-        if self.admin_chat is not None:
-            button = rounded(c, w - 111, 160, w - 14, 180, 8, "#d8f1ff")
-            c.addtag_withtag("send_chat", button)
-            c.create_text(w - 63, 169, text=self.tr("open_chat"), fill=ink,
-                          font=("Malgun Gothic", 8, "bold"), tags="send_chat")
-            c.tag_bind("send_chat", "<ButtonRelease-1>", lambda _: self.admin_chat.open_public())
+        if self.monitoring_local and self.admin_chat is not None:
+            self.public_entry.place(x=14, y=237, width=292, height=26)
+            self.public_send.place(x=313, y=237, width=67, height=26)
+            label(17, 273, self.public_status.get(), 8, muted, max_width=w - 34)
+        else:
+            self.public_entry.place_forget()
+            self.public_send.place_forget()
         for i, chat in enumerate(self.chat_lines.get().splitlines()[:2]):
             label(24, 196 + 19 * i, chat, 8, max_width=w - 48)
 
@@ -669,6 +709,8 @@ class Monitor:
         if self.admin_chat is not None:
             ttk.Button(frame, text=self.tr("blocked"), command=self.admin_chat.manage_blocks).grid(
                 row=6, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(frame, text=self.tr("help"), command=self.open_help).grid(
+            row=6, column=1, sticky="e", pady=(6, 0))
         bridge_note = self.bridge_problem
         if self.admin_chat is not None and not self.admin_chat.started:
             bridge_note = "bridge_wait"
@@ -677,6 +719,17 @@ class Monitor:
                 row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Button(frame, text=self.tr("connect"), command=lambda: (self.connect(), window.destroy())).grid(
             row=5, column=1, sticky="e", pady=(8, 0))
+
+    def open_help(self):
+        window = tk.Toplevel(self.root)
+        window.title(self.tr("help"))
+        window.attributes("-topmost", True)
+        window.transient(self.settings_window)
+        window.resizable(False, False)
+        content = ttk.Frame(window, padding=14)
+        content.pack()
+        for key in ("help_widget", "help_send", "help_whisper", "help_block", "help_setup"):
+            ttk.Label(content, text=self.tr(key), wraplength=330, justify="left").pack(anchor="w", pady=4)
 
     def select_chat_log(self):
         chosen = filedialog.askopenfilename(
@@ -720,6 +773,8 @@ class Monitor:
         except ValueError:
             self.message("status", "invalid")
             return
+        self.monitoring_local = self.local_endpoint == (host.casefold(), str(port))
+        self.public_status.set("")
         self.message("status", "connecting")
         self.poll(self.generation, (host, port, rcon_port, password))
 
@@ -789,6 +844,7 @@ class Monitor:
     def change_language(self, index):
         self.language_index = index
         self.root.title(self.tr("title"))
+        self.public_send.configure(text=self.tr("send"))
         for target in ("status", "detail"):
             key, values = getattr(self, target + "_message")
             self.message(target, key, **values)
