@@ -15,7 +15,7 @@ English · 한국어 · 日本語 · 简体中文
 | | V1 | V2 |
 | --- | --- | --- |
 | Desktop UI | Compact Windows window with a title bar | Rounded, always-on-top widget. Drag to move and collapse to the online count. |
-| Status and languages | Online count, optional local RCON for player names and AFK, four UI languages | Same features in the floating widget |
+| Status and languages | Online count, optional local RCON for player names and AFK, four UI languages | Same features in the floating widget, plus Minecraft skin faces |
 | Server log | Read-only preview of the last two public chat lines | Same preview, plus an inline chat composer on supported servers |
 | Chat interaction | Read chat | Send public chat or reply to a private `@administrator` / `@관리자` request, with sound and per-player blocking |
 | Server setup | Game port and log can be detected beside `server.properties` | Also installs the bundled KubeJS bridge when the EXE is in a compatible server folder |
@@ -81,6 +81,10 @@ The app never saves the password or imports it from the server configuration. Mi
 4. Type below **Recent chat** and press **Enter** or **Send** to post publicly as `[Admin]`. To whisper without waiting for a request, click an online player's name and type in their conversation window. A private reply goes only to the selected online player. Click **Settings → Help** for descriptions of the controls. To send another private message from the game, use the same prefix again. **Block** stops requests from that account. Use **Settings → Blocked players** to undo a block.
 
 The bridge uses local files and needs no RCON for public or private chat. Do not share the server directory with untrusted users. Recent private messages and the block list are readable by people who can access the server folder. The bridge does not support vanilla or Paper without a compatible server-side adapter.
+
+## Player skin faces
+
+The visible players' avatars are cropped from their public Minecraft skins. Skyrail requests the public profile using a UUID from the server status when available, or looks it up by Minecraft name. Requests use the official profile and texture hosts over HTTPS, without Minecraft login credentials. Failed lookups use a built-in avatar. Avatars are cached only for the current app session.
 
 ## Security boundary
 
