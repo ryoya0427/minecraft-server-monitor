@@ -6,4 +6,7 @@ dist/
 server.properties
 *.log
 .env
-skyrail-*.json
+*-inbox.json
+*-outbox.json
+*-blocked.json
+*-cursor.json
