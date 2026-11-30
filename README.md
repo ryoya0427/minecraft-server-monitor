@@ -1,6 +1,6 @@
 <div align="center">
 
-# ☁️ Minecraft Server Monitor
+# ☁️ 마크 서버 모니터
 
 **Minecraft Server Monitor**  
 A tiny desktop widget for Minecraft Java servers
@@ -11,14 +11,15 @@ English · 한국어 · 日本語 · 简体中文
 
 </div>
 
-## Download
+## V3: server console and moderation
 
-| Version | Windows EXE |
-| --- | --- |
-| **V2.1.2** — floating widget and chat controls | [Download V2](../../releases/download/v2.1.2/Minecraft-Server-Monitor-v2.1.2.exe) |
-| **V1.0.0** — classic read-only monitor | [Download V1](../../releases/download/v1.0.0/Minecraft-Server-Monitor-v1.0.0.exe) |
+Run the V3 EXE beside `server.properties` and open **Console**. If the server is running in another console, save and stop it there first. V3 must start the Java process itself before it can send commands or moderate players. NeoForge and Forge Windows argument files are detected automatically. With a standalone server, select the server JAR from its own folder.
 
-Both builds run without a separate Python installation. The [Releases page](../../releases) includes a SHA-256 checksum for each EXE.
+- When the local server is offline, **Start server** is also visible next to **Console** on the widget. **Console → Start server / Save & stop** starts and stops the local server. Stopping sends Minecraft's `stop` command.
+- **Console input** sends commands to the local process. You can include or omit the leading slash.
+- **Right-click a player** to open **Whisper → Kick → Ban**. Ban shows a confirmation with the selected name.
+- **Console → Banned players** reads the server's local ban list. Select a name and use **Unban** to send `pardon`.
+- Console controls and moderation operate on the server process started by this app. They are not exposed as remote commands.
 
 ## V1 vs. V2
 
@@ -41,8 +42,8 @@ The borderless widget stays above other windows. Drag its blue header to move it
 
 ## Quick start
 
-1. Download the Windows EXE above, or build it from source using the instructions below.
-2. Put the downloaded EXE next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
+1. Download the Windows EXE from [GitHub Releases](https://github.com/ryoya0427/minecraft-server-monitor/releases).
+2. Put **`Minecraft-Server-Monitor.exe`** next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
 3. For another server, open **Settings**, enter its address and game port, and select **Connect**. Use **Choose chat log** if you can access that server's log.
 4. To change the display language, choose **Settings → Language**. The change takes effect immediately for the current session.
 

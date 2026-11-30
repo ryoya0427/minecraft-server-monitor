@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import urlsplit
 import tkinter as tk
 from tkinter import filedialog, font, ttk
+from server_console import ServerConsole
 
 AFK_SECONDS = 300
 POLL_MS = 5000
@@ -256,6 +257,17 @@ TEXT.update({
     'help_whisper': ('Click a player name to whisper. Only that player receives it.', '접속자 이름을 클릭하면 그 사람에게만 귓속말을 보낼 수 있어요.', 'プレイヤー名をクリックすると、その相手だけにメッセージを送れます。', '点击玩家名称即可私聊，只有该玩家会收到。'),
     'help_block': ('Block stops an account’s requests. Unblock in Settings → Blocked players.', '차단하면 그 계정의 호출을 막아요. 설정 → 차단 목록에서 해제할 수 있어요.', 'ブロックで相手の呼び出しを止め、「設定 → ブロック一覧」で解除できます。', '屏蔽后不再接收该账号的呼叫，可在设置 → 屏蔽列表中解除。'),
     'help_setup': ('Settings connects to the server and selects a chat log. Local RCON adds full names and AFK. Sending requires the local KubeJS bridge.', '설정에서 서버에 연결하고 로그를 선택해요. 로컬 RCON을 연결하면 전체 접속자와 AFK를 볼 수 있어요. 채팅 전송은 KubeJS 연동이 필요해요.', '設定でサーバー接続とログを選択します。ローカル RCON で全員の名前と離席を表示できます。送信には KubeJS 連携が必要です。', '在设置中连接服务器并选择日志。本地 RCON 可显示全部玩家和挂机状态。发送聊天需要本地 KubeJS 桥接。'),
+})
+TEXT.update({
+    "console": ("Console", "콘솔", "コンソール", "控制台"),
+    "start_server": ("Start server", "서버 시작", "サーバー起動", "启动服务器"),
+    "whisper_action": ("Whisper", "귓속말", "ささやく", "私聊"),
+    "kick_action": ("Kick", "킥", "キック", "踢出"),
+    "ban_action": ("Ban", "밴", "BAN", "封禁"),
+    "help_console": ("Start the server from this app. Then right-click a player to kick or ban them.",
+                     "이 앱에서 서버를 시작한 뒤 이름을 우클릭하면 킥과 밴을 사용할 수 있어요.",
+                     "このアプリからサーバーを起動し、名前を右クリックしてキックや BAN を選びます。",
+                     "从此应用启动服务器后，右键点击玩家名称即可踢出或封禁。"),
 })
 
 PLAYER_NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
@@ -574,6 +586,7 @@ class Monitor:
         self.root.configure(bg=self.transparent)
         self.chat_path = None
         self.admin_chat = None
+        self.server_console = None
         self.local_endpoint = None
         self.monitoring_local = False
         self.bridge_problem = None
@@ -618,6 +631,7 @@ class Monitor:
         except OSError:
             settings = None
         if settings is not None:
+            self.server_console = ServerConsole(self, directory)
             self.host.set(settings.get("server-ip") or "localhost")
             self.port.set(settings.get("server-port") or "25565")
             self.rcon_port.set(settings.get("rcon.port") or "25575")
@@ -631,6 +645,33 @@ class Monitor:
                 self.bridge_problem = "bridge_error"
             self.root.after(0, self.connect)
         self.refresh_chat()
+
+    def close_widget(self):
+        if self.server_console:
+            self.server_console.close_app()
+        else:
+            self.root.destroy()
+
+    def player_menu(self, event, name):
+        if not self.monitoring_local:
+            return
+        menu = tk.Menu(self.root, tearoff=False)
+        console = self.server_console
+        if self.admin_chat:
+            menu.add_command(label=self.tr("whisper_action"),
+                             command=lambda: self.admin_chat.open_direct(name))
+        else:
+            menu.add_command(label=self.tr("whisper_action"), state="disabled")
+        if console and console.can_manage:
+            menu.add_command(label=self.tr("kick_action"), command=lambda: console.kick(name))
+            menu.add_command(label=self.tr("ban_action"), command=lambda: console.ban(name))
+        else:
+            menu.add_command(label=self.tr("kick_action"), state="disabled")
+            menu.add_command(label=self.tr("ban_action"), state="disabled")
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def make_default_face(self):
         image = tk.PhotoImage(master=self.root, width=8, height=8)
@@ -755,7 +796,7 @@ class Monitor:
         for index, (glyph, action, color) in enumerate((
             ("−" if self.expanded else "+", self.toggle, muted),
             ("⚙", self.open_settings, muted),
-            ("×", self.root.destroy, "#a84c61"),
+            ("×", self.close_widget, "#a84c61"),
         )):
             x, y = ox + index * 34, 22 if self.expanded else 19
             tag = f"control{index}"
@@ -777,12 +818,14 @@ class Monitor:
         for i, (name, state, _) in enumerate(self.rows[self.row_offset:self.row_offset + 2]):
             y = 113 + i * 23
             tag = f"player{i}"
-            if self.monitoring_local and self.admin_chat is not None:
+            if self.monitoring_local:
                 card = rounded(c, 20, y - 10, 269, y + 10, 7, "#f1f9ff")
                 c.addtag_withtag(tag, card)
                 c.create_text(47, y, text=name, anchor="w", fill=ink,
                               font=("Malgun Gothic", 9), tags=tag)
-                c.tag_bind(tag, "<ButtonRelease-1>", lambda _, name=name: self.admin_chat.open_direct(name))
+                if self.admin_chat is not None:
+                    c.tag_bind(tag, "<ButtonRelease-1>", lambda _, name=name: self.admin_chat.open_direct(name))
+                c.tag_bind(tag, "<ButtonRelease-3>", lambda event, name=name: self.player_menu(event, name))
                 c.tag_bind(tag, "<Enter>", lambda _, card=card: c.itemconfigure(card, fill="#d8f1ff"))
                 c.tag_bind(tag, "<Leave>", lambda _, card=card: c.itemconfigure(card, fill="#f1f9ff"))
             else:
@@ -793,7 +836,7 @@ class Monitor:
             label(330, y, self.tr(state), 8, fg, True, max_width=86, anchor="center")
             avatar_key = (name.casefold(), self.player_ids.get(name.casefold()))
             c.create_image(32, y, image=self.faces.get(avatar_key) or self.default_face,
-                           tags=(tag,) if self.monitoring_local and self.admin_chat is not None else ())
+                           tags=(tag,) if self.monitoring_local else ())
         if self.poll_avatars_later is None:
             self.poll_avatars_later = self.root.after(0, self.load_visible_avatars)
         if len(self.rows) > 2:
@@ -801,6 +844,21 @@ class Monitor:
                   f"{self.row_offset + 1}–{min(len(self.rows), self.row_offset + 2)} / {len(self.rows)}",
                   7, muted, anchor="e", max_width=65)
         label(17, 172, self.tr("chat"), 8, muted, True)
+        if self.server_console:
+            outline = rounded(c, w - 94, 159, w - 14, 180, 8, "#d8f1ff")
+            c.addtag_withtag("console", outline)
+            c.create_text(w - 54, 170, text=self.tr("console"),
+                          fill=ink, font=("Malgun Gothic", 8, "bold"), tags="console")
+            c.tag_bind("console", "<ButtonRelease-1>", lambda _: self.server_console.open())
+            if (self.monitoring_local and not self.server_console.running
+                    and self.status_message[0] == "offline"):
+                start = rounded(c, w - 184, 159, w - 99, 180, 8, "#c5e8ff")
+                c.addtag_withtag("start_server", start)
+                c.create_text(w - 141.5, 170, text=self.tr("start_server"),
+                              fill=ink, font=("Malgun Gothic", 8, "bold"), tags="start_server")
+                c.tag_bind("start_server", "<ButtonRelease-1>", lambda _: self.server_console.start())
+                c.tag_bind("start_server", "<Enter>", lambda _: c.itemconfigure(start, fill="#aee0ff"))
+                c.tag_bind("start_server", "<Leave>", lambda _: c.itemconfigure(start, fill="#c5e8ff"))
         rounded(c, 13, 182, w - 13, 230, 12, "#f9fdff")
         if self.monitoring_local and self.admin_chat is not None:
             self.public_entry.place(x=14, y=237, width=292, height=26)
@@ -863,6 +921,9 @@ class Monitor:
         content.pack()
         for key in ("help_widget", "help_send", "help_whisper", "help_block", "help_setup"):
             ttk.Label(content, text=self.tr(key), wraplength=330, justify="left").pack(anchor="w", pady=4)
+        if self.server_console:
+            ttk.Label(content, text=self.tr("help_console"),
+                      wraplength=330, justify="left").pack(anchor="w", pady=4)
 
     def select_chat_log(self):
         chosen = filedialog.askopenfilename(
@@ -970,6 +1031,10 @@ class Monitor:
             self.history.clear()
             self.message("status", "offline")
             self.message("detail", error or "offline_hint")
+        if self.monitoring_local and self.server_console and self.server_console.player_list is not None:
+            states = {name.casefold(): (state, tag) for name, state, tag in rows}
+            rows = [(name, *states.get(name.casefold(), ("unknown", "")))
+                    for name in self.server_console.player_list]
         self.render(rows)
         self.root.after(POLL_MS, self.poll, generation, config)
 
