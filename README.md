@@ -12,11 +12,11 @@ English · 한국어 · 日本語 · 简体中文
 
 ## V1 vs. V2
 
-| | V1 | V2 (2.0.3) |
+| | V1 | V2 |
 | --- | --- | --- |
 | Desktop UI | Compact Windows window with a title bar | Rounded, always-on-top widget. Drag to move and collapse to the online count. |
 | Status and languages | Online count, optional local RCON for player names and AFK, four UI languages | Same features in the floating widget |
-| Server log | Read-only preview of the last two public chat lines | Same preview, plus a separate **Send chat** control on supported servers |
+| Server log | Read-only preview of the last two public chat lines | Same preview, plus an inline chat composer on supported servers |
 | Chat interaction | Read chat | Send public chat or reply to a private `@administrator` / `@관리자` request, with sound and per-player blocking |
 | Server setup | Game port and log can be detected beside `server.properties` | Also installs the bundled KubeJS bridge when the EXE is in a compatible server folder |
 | Private chat reliability | — | 2.0.3 reads messages saved with sequence numbers such as `1.0` and remembers the last processed request across app restarts. |
@@ -78,7 +78,7 @@ The app never saves the password or imports it from the server configuration. Mi
 1. Put the EXE next to `server.properties` and start it once. It installs the bundled bridge in `kubejs/server_scripts` if KubeJS is installed.
 2. If the server is already running, reload its KubeJS server scripts or restart it once.
 3. In game, type `@administrator message` or `@관리자 메시지`. The bridge intercepts the message before public chat, and the widget opens a private chat window with a short sound.
-4. To send a public message as `[Admin]`, select **Send chat** next to recent chat. To reply privately, use that player's conversation window. To send another private message from the game, use the same prefix again. **Block** stops requests from that account. Use **Settings → Blocked players** to undo a block.
+4. Type below **Recent chat** and press **Enter** or **Send** to post publicly as `[Admin]`. To whisper without waiting for a request, click an online player's name and type in their conversation window. A private reply goes only to the selected online player. Click **Settings → Help** for descriptions of the controls. To send another private message from the game, use the same prefix again. **Block** stops requests from that account. Use **Settings → Blocked players** to undo a block.
 
 The bridge uses local files and needs no RCON for public or private chat. Do not share the server directory with untrusted users. Recent private messages and the block list are readable by people who can access the server folder. The bridge does not support vanilla or Paper without a compatible server-side adapter.
 
