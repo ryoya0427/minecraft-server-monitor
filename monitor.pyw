@@ -73,7 +73,7 @@ def query_status(host, port):
 def public_https(host, path, maximum):
     connection = http.client.HTTPSConnection(host, timeout=3)
     try:
-        connection.request("GET", path, headers={"User-Agent": "Skyrail-Monitor"})
+        connection.request("GET", path, headers={"User-Agent": "Minecraft-Server-Monitor"})
         response = connection.getresponse()
         if response.status != 200:
             return b""
@@ -201,7 +201,7 @@ def rounded(canvas, x1, y1, x2, y2, radius, color):
 
 LANGUAGES = ("English", "한국어", "日本語", "简体中文")
 TEXT = {
-    'title': ('Skyrail Monitor', '마크 서버 모니터', 'マイクラサーバーモニター', 'Minecraft 服务器监视器'),
+    'title': ('Minecraft Server Monitor', '마크 서버 모니터', 'マイクラサーバーモニター', 'Minecraft 服务器监视器'),
     'ready': ('Server monitor', '서버 연결', 'サーバーモニター', '服务器监视器'),
     'enter': ('Enter a server address in settings.', '설정에서 서버 주소를 입력하세요.', '設定でサーバーアドレスを入力してください。', '请在设置中输入服务器地址。'),
     'settings': ('Settings', '설정', '設定', '设置'),
@@ -293,27 +293,53 @@ def install_chat_bridge(server):
     if not scripts.is_dir() and not any((server / "mods").glob("kubejs-*.jar")):
         return None
     scripts.mkdir(parents=True, exist_ok=True)
-    bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "skyrail-admin-chat.js"
+    bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "minecraft-server-monitor-admin-chat.js"
     script = scripts / bundled.name
     data = bundled.read_bytes()
-    try:
-        with script.open("xb") as target:
-            target.write(data)
-    except FileExistsError:
-        existing = script.read_bytes()
-        if existing != data:
-            if hashlib.sha256(existing).hexdigest() not in {
+    if script.exists():
+        if script.read_bytes() != data:
+            raise OSError("The existing chat bridge was left unchanged")
+        return scripts.parent
+
+    # Migrate only a byte-for-byte copy of a previously released bridge.
+    known_bridges = {
+        "7c9e7143f8f02f98b7bdaf04b3d3d42d3d101fffe472c54e43dc5d217a196384",
+
                 "e0e4629b28fad73f36df04331af96a460778d38032fc1f4b3b2afc38c3192ad0",
                 "8ed6a8b36c4c7e24a6ee1976314a16e16eb8d62ea7cc6f0773aa4ab0bcc2fae9",
                 "2118299fa69421073150f26542077bdd0829d85c84fa22e5daeb7d1722961fd8",
-            }:
-                raise OSError("The existing chat bridge was left unchanged")
-            pending = script.with_name(script.name + "." + uuid.uuid4().hex + ".tmp")
-            try:
-                pending.write_bytes(data)
-                pending.replace(script)
-            finally:
-                pending.unlink(missing_ok=True)
+    }
+    installed = []
+    for candidate in scripts.glob("*-admin-chat.js"):
+        previous = candidate.read_bytes()
+        if b"private chat bridge" not in previous[:256]:
+            continue
+        if hashlib.sha256(previous).hexdigest() not in known_bridges:
+            raise OSError("The existing chat bridge was left unchanged")
+        installed.append(candidate)
+    if len(installed) > 1:
+        raise OSError("Multiple chat bridges were found")
+
+    legacy = installed[0] if installed else None
+    if legacy is not None:
+        legacy_prefix = legacy.stem.removesuffix("-admin-chat")
+        for old_suffix, new_suffix in (("blocked", "blocked"), ("monitor-cursor", "cursor")):
+            old = scripts.parent / f"{legacy_prefix}-{old_suffix}.json"
+            new = scripts.parent / f"minecraft-server-monitor-{new_suffix}.json"
+            state = read_local_json(old)
+            if isinstance(state, dict) and not new.exists():
+                write_local_json(new, state)
+        archived = legacy.with_suffix(".js.disabled")
+        if archived.exists():
+            raise OSError("A previous bridge backup already exists")
+        legacy.rename(archived)
+    try:
+        with script.open("xb") as target:
+            target.write(data)
+    except OSError:
+        if legacy is not None:
+            archived.rename(legacy)
+        raise
     return scripts.parent
 
 
@@ -330,18 +356,18 @@ class AdminChat:
         self.identities = {}
         self.block_buttons = {}
         self.last_sound = 0
-        self.cursor_path = directory / "skyrail-monitor-cursor.json"
+        self.cursor_path = directory / "minecraft-server-monitor-cursor.json"
         cursor = read_local_json(self.cursor_path)
         if isinstance(cursor, dict) and isinstance(cursor.get("session"), str):
             self.session = cursor["session"]
             self.seen = sequence_number(cursor.get("seq"))
-        self.blocked_path = directory / "skyrail-blocked.json"
+        self.blocked_path = directory / "minecraft-server-monitor-blocked.json"
         blocked = read_local_json(self.blocked_path)
         self.blocked = blocked if isinstance(blocked, dict) else {}
         self.poll()
 
     def poll(self):
-        data = read_local_json(self.directory / "skyrail-inbox.json")
+        data = read_local_json(self.directory / "minecraft-server-monitor-inbox.json")
         if isinstance(data, dict) and isinstance(data.get("session"), str):
             messages = data.get("messages")
             if not isinstance(messages, list):
@@ -483,7 +509,7 @@ class AdminChat:
             return
         request_id = uuid.uuid4().hex
         try:
-            write_local_json(self.directory / "skyrail-outbox.json",
+            write_local_json(self.directory / "minecraft-server-monitor-outbox.json",
                              {"session": self.session, "id": request_id,
                               "kind": "public" if player_id is None else ("private" if identity else "direct"),
                               "player": name, "uuid": identity, "body": body})
