@@ -1,8 +1,9 @@
 <div align="center">
 
-# ☁️ Minecraft Server Monitor
+# ☁️ 마크 서버 모니터
 
-**A tiny desktop widget for Minecraft Java servers**
+**Minecraft Server Monitor**  
+A tiny desktop widget for Minecraft Java servers
 
 Online players · Away status · Last two chat messages
 
@@ -32,7 +33,7 @@ The borderless widget stays above other windows. Drag its blue header to move it
 ## Quick start
 
 1. Build the Windows EXE using the instructions below.
-2. Put **`Skyrail-Monitor.exe`** next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
+2. Put **`Minecraft-Server-Monitor.exe`** next to the server's **`server.properties`** and double-click it. It reads the game port and finds **`logs/latest.log`** automatically.
 3. For another server, open **Settings**, enter its address and game port, and select **Connect**. Use **Choose chat log** if you can access that server's log.
 4. To change the display language, choose **Settings → Language**. The change takes effect immediately for the current session.
 
@@ -45,7 +46,7 @@ The borderless widget stays above other windows. Drag its blue header to move it
 | Away status | Local RCON. No movement or camera changes for 5 minutes counts as away. |
 | Recent chat | Read access to the server's `logs/latest.log`. The widget shows the latest two standard chat lines. |
 
-## How Skyrail uses the server log
+## How the monitor uses the server log
 
 - **Which file?** It opens the server's `logs/latest.log` when the EXE is beside `server.properties`. Otherwise use **Settings → Choose chat log** and select the current log file yourself. For remote servers, the game address alone does not provide log access.
 - **What appears?** Every 1.5 seconds, the widget rereads up to the last 256 KiB of the current log and shows the last two recognizable UTF-8 chat lines. It recognizes standard `<Player> message` lines, optionally prefixed with `[Not Secure]`, and `[Admin]` lines. Startup messages, warnings, stack traces, and join/leave records are ignored. Custom chat formats may not appear.
@@ -58,7 +59,7 @@ The borderless widget stays above other windows. Drag its blue header to move it
 
 Enable RCON only on a server you administer, then restart the server. Open **Settings**, set the **Local RCON port**, enter the RCON password, and select **Connect**. The app connects to **`127.0.0.1`** for RCON, including when an SSH tunnel forwards the local port. Make sure that port leads to the same server you want to monitor.
 
-The app never saves the password or imports it from the server configuration. Minecraft RCON itself is unencrypted and has admin privileges. Keep its port off the public internet. Skyrail only sends `list` and read-only player data queries. Chat is displayed as text. Away status is an estimate: standing still while chatting can count as away, and moving vehicles can count as activity.
+The app never saves the password or imports it from the server configuration. Minecraft RCON itself is unencrypted and has admin privileges. Keep its port off the public internet. The monitor only sends `list` and read-only player data queries. Chat is displayed as text. Away status is an estimate: standing still while chatting can count as away, and moving vehicles can count as activity.
 
 ## 한국어 빠른 사용법
 
@@ -76,7 +77,7 @@ The app never saves the password or imports it from the server configuration. Mi
 ## Send chat and receive private requests (NeoForge + KubeJS)
 
 1. Put the EXE next to `server.properties` and start it once. It installs the bundled bridge in `kubejs/server_scripts` if KubeJS is installed.
-2. If the server is already running, reload its KubeJS server scripts or restart it once.
+2. If the server is already running, run `reload` in its console or restart it once. When upgrading from the previous name, close the old widget before opening the renamed EXE. The installer carries over the block list and keeps a disabled copy of the previous bridge.
 3. In game, type `@administrator message` or `@관리자 메시지`. The bridge intercepts the message before public chat, and the widget opens a private chat window with a short sound.
 4. Type below **Recent chat** and press **Enter** or **Send** to post publicly as `[Admin]`. To whisper without waiting for a request, click an online player's name and type in their conversation window. A private reply goes only to the selected online player. Click **Settings → Help** for descriptions of the controls. To send another private message from the game, use the same prefix again. **Block** stops requests from that account. Use **Settings → Blocked players** to undo a block.
 
@@ -84,13 +85,13 @@ The bridge uses local files and needs no RCON for public or private chat. Do not
 
 ## Player skin faces
 
-The visible players' avatars are cropped from their public Minecraft skins. Skyrail requests the public profile using a UUID from the server status when available, or looks it up by Minecraft name. Requests use the official profile and texture hosts over HTTPS, without Minecraft login credentials. Failed lookups use a built-in avatar. Avatars are cached only for the current app session.
+The visible players' avatars are cropped from their public Minecraft skins. The monitor requests the public profile using a UUID from the server status when available, or looks it up by Minecraft name. Requests use the official profile and texture hosts over HTTPS, without Minecraft login credentials. Failed lookups use a built-in avatar. Avatars are cached only for the current app session.
 
 ## Security boundary
 
 Anyone with a game server address can query its public status. The address and a Minecraft login do not grant access to the desktop chat controls. The game-side `@administrator` and `@관리자` prefixes only submit an incoming request under the player's Minecraft identity.
 
-**Admin chat is authorized by server-folder access.** The local widget submits replies through `kubejs/skyrail-outbox.json`. Any user or process with write access to that file can submit messages as `[Admin]`. The bridge has no separate login for shared-folder users. Keep write access to the server folder, especially its `kubejs` directory, restricted to trusted server administrators and the account running Minecraft. For read-only chat previews, share only the log with read-only permissions.
+**Admin chat is authorized by server-folder access.** The local widget submits replies through `kubejs/minecraft-server-monitor-outbox.json`. Any user or process with write access to that file can submit messages as `[Admin]`. The bridge has no separate login for shared-folder users. Keep write access to the server folder, especially its `kubejs` directory, restricted to trusted server administrators and the account running Minecraft. For read-only chat previews, share only the log with read-only permissions.
 
 **한국어** · 서버 주소와 게임 접속 권한만으로는 `[Admin]` 메시지를 보낼 수 없어요. 서버 폴더의 `kubejs` 파일에 쓸 수 있으면 관리자 메시지를 보낼 수 있으므로, 그 폴더의 쓰기 권한은 서버 관리자에게만 주세요.
 
@@ -101,7 +102,7 @@ Use Python 3.10 or later with Tkinter.
 ```powershell
 python monitor.pyw
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Skyrail-Monitor --add-data "skyrail-admin-chat.js;." monitor.pyw
+python -m PyInstaller --onefile --windowed --name Minecraft-Server-Monitor --add-data "minecraft-server-monitor-admin-chat.js;." monitor.pyw
 ```
 
-The build produces `dist/Skyrail-Monitor.exe`. The bundled EXE does not require a separate Python installation.
+The build produces `dist/Minecraft-Server-Monitor.exe`. The bundled EXE does not require a separate Python installation.
